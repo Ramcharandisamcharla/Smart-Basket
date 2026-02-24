@@ -3,12 +3,11 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { z } from 'zod';
-import { useForm } from 'react-hook-form';
+import { FieldErrors, useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useAuth } from '@/context/AuthContext';
 import { useCart } from '@/context/CartContext';
 import { createOrder } from '@/services/firebase';
@@ -17,17 +16,29 @@ import Navbar from '@/components/layout/Navbar';
 import Footer from '@/components/layout/Footer';
 import { CreditCard, CheckCircle2, ArrowLeft } from 'lucide-react';
 
+interface RazorpayResponse {
+  razorpay_payment_id: string;
+  razorpay_order_id: string;
+  razorpay_signature: string;
+}
+
+interface PaymentOrderResponse {
+  orderId: string;
+  amount: number;
+  currency: string;
+}
+
+declare global {
+  interface Window {
+    Razorpay?: new (options: Record<string, unknown>) => {
+      open: () => void;
+    };
+  }
+}
+
 const formSchema = z.object({
   name: z.string().min(3, 'Full name is required'),
   email: z.string().email('Please enter a valid email address'),
-  address: z.string().min(5, 'Address is required'),
-  city: z.string().min(2, 'City is required'),
-  state: z.string().min(2, 'State is required'),
-  zipCode: z.string().min(5, 'Zip code is required'),
-  paymentMethod: z.string().min(1, 'Payment method is required'),
-  cardNumber: z.string().optional(),
-  cardExpiry: z.string().optional(),
-  cardCVC: z.string().optional()
 });
 
 type FormValues = z.infer<typeof formSchema>;
@@ -38,24 +49,145 @@ const Checkout = () => {
   const navigate = useNavigate();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [orderComplete, setOrderComplete] = useState(false);
+  const razorpayKeyId = (import.meta.env.VITE_RAZORPAY_KEY_ID ?? '').trim();
+  const createOrderApiUrl = (
+    import.meta.env.VITE_PAYMENT_CREATE_ORDER_URL ??
+    'http://localhost:5000/api/payment/create-order'
+  ).trim();
+  const verifyPaymentApiUrl = (
+    import.meta.env.VITE_PAYMENT_VERIFY_URL ??
+    'http://localhost:5000/api/payment/verify'
+  ).trim();
+
+  const loadRazorpayScript = async (): Promise<void> => {
+    if (window.Razorpay) return;
+
+    await new Promise<void>((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+      script.async = true;
+      script.onload = () => resolve();
+      script.onerror = () => reject(new Error('Failed to load Razorpay SDK'));
+      document.body.appendChild(script);
+    });
+  };
+
+  const createPaymentOrder = async (amountInPaise: number): Promise<PaymentOrderResponse> => {
+    const response = await fetch(createOrderApiUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        amount: amountInPaise,
+        currency: 'INR',
+        receipt: `receipt_${Date.now()}`,
+        userId: currentUser?.uid,
+      }),
+    });
+
+    if (!response.ok) {
+      let errorMessage = 'Unable to create payment order. Please check backend payment service.';
+      try {
+        const errorData = await response.json();
+        if (errorData?.message) {
+          errorMessage = String(errorData.message);
+        }
+      } catch {
+        void response.status;
+      }
+      throw new Error(errorMessage);
+    }
+
+    const data = await response.json();
+    if (!data?.orderId || !data?.amount || !data?.currency) {
+      throw new Error('Invalid payment order response from server.');
+    }
+
+    return {
+      orderId: data.orderId,
+      amount: data.amount,
+      currency: data.currency,
+    };
+  };
+
+  const openRazorpayCheckout = async (
+    order: PaymentOrderResponse,
+    values: FormValues
+  ): Promise<RazorpayResponse> => {
+    if (!razorpayKeyId) {
+      throw new Error('Missing VITE_RAZORPAY_KEY_ID. Add your Razorpay key id to .env.');
+    }
+
+    await loadRazorpayScript();
+
+    if (!window.Razorpay) {
+      throw new Error('Razorpay SDK not available.');
+    }
+
+    return new Promise<RazorpayResponse>((resolve, reject) => {
+      const razorpay = new window.Razorpay({
+        key: razorpayKeyId,
+        amount: order.amount,
+        currency: order.currency,
+        name: 'Smart Basket',
+        description: 'Order Payment',
+        order_id: order.orderId,
+        prefill: {
+          name: values.name,
+          email: values.email,
+        },
+        handler: (response: RazorpayResponse) => resolve(response),
+        modal: {
+          ondismiss: () => reject(new Error('Payment cancelled by user.')),
+        },
+        theme: {
+          color: '#3b82f6',
+        },
+      });
+
+      razorpay.open();
+    });
+  };
+
+  const verifyPayment = async (payment: RazorpayResponse): Promise<void> => {
+    if (!verifyPaymentApiUrl) return;
+
+    const response = await fetch(verifyPaymentApiUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payment),
+    });
+
+    if (!response.ok) {
+      let errorMessage = 'Payment verification failed on server.';
+      try {
+        const errorData = await response.json();
+        if (errorData?.message) {
+          errorMessage = String(errorData.message);
+        }
+      } catch {
+        void response.status;
+      }
+      throw new Error(errorMessage);
+    }
+  };
   
   const form = useForm<FormValues>({
     resolver: zodResolver(formSchema),
     defaultValues: {
       name: '',
       email: currentUser?.email || '',
-      address: '',
-      city: '',
-      state: '',
-      zipCode: '',
-      paymentMethod: '',
-      cardNumber: '',
-      cardExpiry: '',
-      cardCVC: ''
     },
   });
-  
-  const watchPaymentMethod = form.watch('paymentMethod');
+
+  const onInvalidSubmit = (errors: FieldErrors<FormValues>) => {
+    const firstError = Object.values(errors)[0];
+    const message = firstError?.message ? String(firstError.message) : 'Please complete all required fields.';
+    toast({
+      title: 'Form incomplete',
+      description: message,
+      variant: 'destructive',
+    });
+  };
   
   const onSubmit = async (values: FormValues) => {
     if (!currentUser) {
@@ -80,8 +212,12 @@ const Checkout = () => {
     setIsSubmitting(true);
     
     try {
-      // Simulate processing payment
-      await new Promise(resolve => setTimeout(resolve, 2000));
+      const finalAmount = totalPrice + totalPrice * 0.07;
+      const amountInPaise = Math.round(finalAmount * 100);
+
+      const paymentOrder = await createPaymentOrder(amountInPaise);
+      const paymentResult = await openRazorpayCheckout(paymentOrder, values);
+      await verifyPayment(paymentResult);
       
       // Create order in Firestore
       await createOrder({
@@ -92,8 +228,8 @@ const Checkout = () => {
           price: item.price,
           quantity: item.quantity
         })),
-        total: totalPrice + totalPrice * 0.07,
-        paymentMethod: values.paymentMethod
+        total: finalAmount,
+        paymentMethod: 'razorpay'
       });
       
       // Show success
@@ -104,9 +240,10 @@ const Checkout = () => {
       form.reset();
     } catch (error) {
       console.error('Checkout error:', error);
+      const errorMessage = error instanceof Error ? error.message : 'There was an error processing your order';
       toast({
         title: 'Checkout failed',
-        description: 'There was an error processing your order',
+        description: errorMessage,
         variant: 'destructive',
       });
     } finally {
@@ -177,9 +314,9 @@ const Checkout = () => {
             <div className="lg:col-span-2">
               <div className="glass-card p-6 rounded-lg">
                 <Form {...form}>
-                  <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-6">
+                  <form onSubmit={form.handleSubmit(onSubmit, onInvalidSubmit)} className="space-y-6">
                     <div>
-                      <h2 className="text-xl font-semibold mb-4">Shipping Information</h2>
+                      <h2 className="text-xl font-semibold mb-4">Customer Information</h2>
                       
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                         <FormField
@@ -219,176 +356,13 @@ const Checkout = () => {
                           )}
                         />
                       </div>
-                      
-                      <FormField
-                        control={form.control}
-                        name="address"
-                        render={({ field }) => (
-                          <FormItem className="mt-4">
-                            <FormLabel>Address</FormLabel>
-                            <FormControl>
-                              <Input 
-                                placeholder="123 Main St" 
-                                {...field} 
-                                className="form-input"
-                              />
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-                      
-                      <div className="grid grid-cols-2 md:grid-cols-3 gap-4 mt-4">
-                        <FormField
-                          control={form.control}
-                          name="city"
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel>City</FormLabel>
-                              <FormControl>
-                                <Input 
-                                  placeholder="City" 
-                                  {...field} 
-                                  className="form-input"
-                                />
-                              </FormControl>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                        
-                        <FormField
-                          control={form.control}
-                          name="state"
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel>State</FormLabel>
-                              <FormControl>
-                                <Input 
-                                  placeholder="State" 
-                                  {...field} 
-                                  className="form-input"
-                                />
-                              </FormControl>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                        
-                        <FormField
-                          control={form.control}
-                          name="zipCode"
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel>Zip Code</FormLabel>
-                              <FormControl>
-                                <Input 
-                                  placeholder="12345" 
-                                  {...field} 
-                                  className="form-input"
-                                />
-                              </FormControl>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                      </div>
                     </div>
                     
                     <div className="border-t border-border pt-6">
-                      <h2 className="text-xl font-semibold mb-4">Payment Method</h2>
-                      
-                      <FormField
-                        control={form.control}
-                        name="paymentMethod"
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>Select Payment Method</FormLabel>
-                            <FormControl>
-                              <Select 
-                                onValueChange={field.onChange} 
-                                defaultValue={field.value}
-                              >
-                                <SelectTrigger className="form-input">
-                                  <SelectValue placeholder="Select payment method" />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  <SelectItem value="credit_card">Credit Card</SelectItem>
-                                  <SelectItem value="paypal">PayPal</SelectItem>
-                                  <SelectItem value="apple_pay">Apple Pay</SelectItem>
-                                </SelectContent>
-                              </Select>
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-                      
-                      {watchPaymentMethod === 'credit_card' && (
-                        <div className="mt-4 p-4 border border-border rounded-md bg-secondary/30">
-                          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                            <FormField
-                              control={form.control}
-                              name="cardNumber"
-                              render={({ field }) => (
-                                <FormItem>
-                                  <FormLabel>Card Number</FormLabel>
-                                  <FormControl>
-                                    <Input 
-                                      placeholder="1234 5678 9012 3456" 
-                                      {...field} 
-                                      className="form-input"
-                                    />
-                                  </FormControl>
-                                  <FormMessage />
-                                </FormItem>
-                              )}
-                            />
-                            
-                            <div className="grid grid-cols-2 gap-4">
-                              <FormField
-                                control={form.control}
-                                name="cardExpiry"
-                                render={({ field }) => (
-                                  <FormItem>
-                                    <FormLabel>Expiry</FormLabel>
-                                    <FormControl>
-                                      <Input 
-                                        placeholder="MM/YY" 
-                                        {...field} 
-                                        className="form-input"
-                                      />
-                                    </FormControl>
-                                    <FormMessage />
-                                  </FormItem>
-                                )}
-                              />
-                              
-                              <FormField
-                                control={form.control}
-                                name="cardCVC"
-                                render={({ field }) => (
-                                  <FormItem>
-                                    <FormLabel>CVC</FormLabel>
-                                    <FormControl>
-                                      <Input 
-                                        placeholder="123" 
-                                        {...field} 
-                                        className="form-input"
-                                      />
-                                    </FormControl>
-                                    <FormMessage />
-                                  </FormItem>
-                                )}
-                              />
-                            </div>
-                          </div>
-                          
-                          <p className="text-xs text-muted-foreground mt-3">
-                            For demo purposes, you can enter any valid-format data.
-                          </p>
-                        </div>
-                      )}
+                      <h2 className="text-xl font-semibold mb-2">Payment</h2>
+                      <p className="text-sm text-muted-foreground">
+                        You will securely choose UPI / Card / Netbanking / Wallet in the Razorpay payment window.
+                      </p>
                     </div>
                     
                     <Button 
@@ -401,7 +375,7 @@ const Checkout = () => {
                       ) : (
                         <>
                           <CreditCard size={18} />
-                          <span>Place Order</span>
+                          <span>Pay Securely</span>
                         </>
                       )}
                     </Button>

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import QrReader from 'react-qr-reader'; // For older versions, default import
+import { Scanner as QrScanner } from '@yudiel/react-qr-scanner';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { getProductByCode, Product } from '@/services/firebase/products';
@@ -37,14 +37,19 @@ const Scanner: React.FC<ScannerProps> = ({ onScan }) => {
    * `result` is the raw text from the QR code.
    * In this case, it's just the product code string (e.g. 'Diarymilk001')
    */
-  const handleScan = async (result: string | null) => {
-    if (result && !isProcessing) {
+  const handleScan = async (detectedCodes: Array<{ rawValue: string }>) => {
+    if (detectedCodes.length > 0 && !isProcessing) {
       // 'result' is now just the product code string directly
       // e.g. 'Diarymilk001'
 
       try {
+        const firstDetectedCode = detectedCodes[0]?.rawValue;
+        if (!firstDetectedCode) {
+          return;
+        }
+
         // The result is the product code directly (no JSON parsing needed)
-        const scannedCode = result.trim();
+        const scannedCode = firstDetectedCode.trim();
 
         if (!scannedCode) {
           throw new Error("Scanned code is empty");
@@ -102,7 +107,7 @@ const Scanner: React.FC<ScannerProps> = ({ onScan }) => {
   /**
    * Called when there's an error accessing the camera or scanning.
    */
-  const handleError = (error: Error) => {
+  const handleError = (error: unknown) => {
     console.error('QR Scanner error:', error);
     toast({
       title: 'Scanner error',
@@ -147,13 +152,15 @@ const Scanner: React.FC<ScannerProps> = ({ onScan }) => {
       {scanning && (
         <div className="relative overflow-hidden rounded-lg bg-background border shadow-sm">
           <div className="animate-fade-in">
-            <QrReader
-              delay={300}
+            <QrScanner
+              scanDelay={300}
               onError={handleError}
               onScan={handleScan}
-              videoStyle={{ width: '100%', height: '100%' }}
               constraints={{ facingMode: 'environment' }}
-              className="w-full aspect-square rounded-lg overflow-hidden"
+              styles={{
+                container: { width: '100%' },
+                video: { width: '100%', height: '100%', aspectRatio: '1 / 1' }
+              }}
             />
           </div>
 

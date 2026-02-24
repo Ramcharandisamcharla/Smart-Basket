@@ -14,22 +14,43 @@ interface Message {
 }
 
 const Chatbot: React.FC = () => {
+  const geminiApiKey = (import.meta.env.VITE_GEMINI_API_KEY ?? '').trim();
+  const geminiModel = (import.meta.env.VITE_GEMINI_MODEL ?? 'gemini-2.0-flash-lite').trim();
+  const firebaseConfigRaw = (import.meta.env.VITE_FIREBASE_CONFIG ?? '').trim();
+  const GEMINI_KEY_PREFIX = 'AIza';
+
   const [isOpen, setIsOpen] = useState<boolean>(false);
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState<string>('');
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [allProducts, setAllProducts] = useState<Product[]>([]);
   const [lastRequestTime, setLastRequestTime] = useState<number>(0);
+  const [nextRetryAt, setNextRetryAt] = useState<number>(0);
+  const [activeModel, setActiveModel] = useState<string>(geminiModel);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const { items } = useCart();
   const location = useLocation();
-  const geminiApiKey = (import.meta.env.VITE_GEMINI_API_KEY ?? '').trim();
-  const GEMINI_KEY_PREFIX = 'AIza';
   
   const CHATBOT_ENABLED = geminiApiKey.length > 0;
   
   // Rate limiting: minimum 5 seconds between requests (increased for safety)
   const REQUEST_RATE_LIMIT = 5000;
+
+  const getFirebaseApiKey = (): string => {
+    if (!firebaseConfigRaw) return '';
+
+    try {
+      const parsed = JSON.parse(firebaseConfigRaw) as { apiKey?: string };
+      return (parsed.apiKey ?? '').trim();
+    } catch {
+      return '';
+    }
+  };
+
+  const isFirestorePermissionError = (error: unknown): boolean => {
+    if (!(error instanceof Error)) return false;
+    return error.message.toLowerCase().includes('missing or insufficient permissions');
+  };
 
   // Get current page context
   const getCurrentPageContext = () => {
@@ -51,6 +72,11 @@ const Chatbot: React.FC = () => {
         const products = await getAllProducts();
         setAllProducts(products);
       } catch (error) {
+        if (isFirestorePermissionError(error)) {
+          setAllProducts([]);
+          return;
+        }
+
         console.error('Error fetching products:', error);
       }
     };
@@ -61,6 +87,10 @@ const Chatbot: React.FC = () => {
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
+
+  useEffect(() => {
+    setActiveModel(geminiModel);
+  }, [geminiModel]);
 
   // Format cart items for prompt
   const formatCartItems = () => {
@@ -83,6 +113,29 @@ const Chatbot: React.FC = () => {
 
   const toggleChat = () => {
     setIsOpen((prev) => !prev);
+  };
+
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  const getRetryDelayFromErrorTextMs = (message: string): number | null => {
+    const match = message.match(/Please retry in\s+([\d.]+)s/i);
+    if (!match) return null;
+
+    const seconds = Number(match[1]);
+    if (Number.isNaN(seconds) || seconds <= 0) return null;
+
+    return Math.ceil(seconds * 1000);
+  };
+
+  const getRetryAfterMs = (response: Response): number => {
+    const retryAfterHeader = response.headers.get('retry-after');
+    const parsedSeconds = retryAfterHeader ? Number(retryAfterHeader) : NaN;
+
+    if (!Number.isNaN(parsedSeconds) && parsedSeconds > 0) {
+      return Math.max(parsedSeconds * 1000, 10000);
+    }
+
+    return 15000;
   };
 
   const handleSend = async () => {
@@ -110,6 +163,16 @@ const Chatbot: React.FC = () => {
       return;
     }
 
+    if (now < nextRetryAt) {
+      const waitSeconds = Math.max(1, Math.ceil((nextRetryAt - now) / 1000));
+      const botMsg: Message = {
+        sender: 'bot',
+        text: `Gemini is rate-limited right now. Please wait about ${waitSeconds} seconds and try again.`
+      };
+      setMessages((prev) => [...prev, botMsg]);
+      return;
+    }
+
     // Add user's message to the conversation
     const userMsg: Message = { sender: 'user', text: input.trim() };
     setMessages((prev) => [...prev, userMsg]);
@@ -124,6 +187,11 @@ const Chatbot: React.FC = () => {
 
       if (!geminiApiKey.startsWith(GEMINI_KEY_PREFIX)) {
         throw new Error("Invalid Gemini API key format. Use a Google AI Studio key (usually starts with 'AIza').");
+      }
+
+      const firebaseApiKey = getFirebaseApiKey();
+      if (firebaseApiKey && geminiApiKey === firebaseApiKey) {
+        throw new Error("VITE_GEMINI_API_KEY is currently set to your Firebase Web API key. Create a separate Gemini key in Google AI Studio and replace VITE_GEMINI_API_KEY.");
       }
 
       // Create the system prompt with context
@@ -176,30 +244,99 @@ User Query: ${userMsg.text}
         },
       };
 
-      const response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${geminiApiKey}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        }
-      );
+      let response: Response | null = null;
+      let apiErrorText = '';
+      let apiErrorStatus = '';
+      const selectedModel = activeModel || geminiModel;
+      const maxAttempts = 2;
 
-      if (!response.ok) {
-        let apiErrorText = '';
+      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        response = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${selectedModel}:generateContent?key=${geminiApiKey}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          }
+        );
+
+        if (response.ok) {
+          setActiveModel(selectedModel);
+          break;
+        }
+
         try {
           const errorData = await response.json();
           apiErrorText = errorData?.error?.message || '';
+          apiErrorStatus = errorData?.error?.status || '';
         } catch {
           apiErrorText = '';
+          apiErrorStatus = '';
         }
 
+        if (response.status !== 429) {
+          break;
+        }
+
+        const isHardQuotaExceeded =
+          apiErrorStatus.toUpperCase() === 'RESOURCE_EXHAUSTED' ||
+          apiErrorText.toLowerCase().includes('quota exceeded') ||
+          apiErrorText.toLowerCase().includes('exceeded your current quota');
+
+        if (isHardQuotaExceeded) {
+          const retryDelayMs = getRetryDelayFromErrorTextMs(apiErrorText) ?? getRetryAfterMs(response);
+          setNextRetryAt(Date.now() + retryDelayMs);
+          break;
+        }
+
+        const retryAfterMs = getRetryAfterMs(response);
+        setNextRetryAt(Date.now() + retryAfterMs);
+
+        if (attempt < maxAttempts) {
+          await sleep(retryAfterMs);
+          continue;
+        }
+
+        break;
+      }
+
+      if (!response) {
+        throw new Error('Unable to contact Gemini API. Please try again.');
+      }
+
+      if (!response.ok) {
         if (response.status === 429) {
-          throw new Error("API rate limit exceeded. Please wait a few moments and try again.");
+          const isHardQuotaExceeded =
+            apiErrorStatus.toUpperCase() === 'RESOURCE_EXHAUSTED' ||
+            apiErrorText.toLowerCase().includes('quota exceeded') ||
+            apiErrorText.toLowerCase().includes('exceeded your current quota');
+
+          if (isHardQuotaExceeded) {
+            const retryDelayMs = getRetryDelayFromErrorTextMs(apiErrorText) ?? getRetryAfterMs(response);
+            const waitSeconds = Math.max(1, Math.ceil(retryDelayMs / 1000));
+            throw new Error(`Gemini quota is currently exhausted for this API key. Retry in about ${waitSeconds} seconds, or use a key/project with available quota.`);
+          }
+
+          const retryAfterMs = getRetryAfterMs(response);
+          const waitSeconds = Math.max(1, Math.ceil(retryAfterMs / 1000));
+          throw new Error(`API rate limit exceeded on model "${selectedModel}". Please wait about ${waitSeconds} seconds and try again.`);
         } else if (response.status === 401) {
           throw new Error("API key is invalid. Please check your configuration.");
         } else if (response.status === 403) {
-          throw new Error("API access is forbidden. Please check your API permissions.");
+          if (apiErrorText.toLowerCase().includes('are blocked')) {
+            throw new Error(
+              "This key is blocked for Gemini GenerateContent. Use a Gemini API key from Google AI Studio (not Firebase key), and in Google Cloud key restrictions allow Generative Language API and localhost referrers."
+            );
+          }
+
+          throw new Error(
+            apiErrorText ||
+              "API access is forbidden. Use a Google AI Studio Gemini API key (not Firebase web API key), enable Generative Language API, and allow localhost in API key restrictions."
+          );
+        } else if (response.status === 404) {
+          throw new Error(
+            `Model "${selectedModel}" is unavailable for this API key. Set VITE_GEMINI_MODEL to a model available for your key/project in Google AI Studio.`
+          );
         } else if (response.status === 400) {
           throw new Error(apiErrorText || "Bad request sent to Gemini API. Verify your API key, model name, and request payload.");
         } else {
@@ -208,7 +345,11 @@ User Query: ${userMsg.text}
       }
 
       const data = await response.json();
-      const botResponse = data.candidates[0].content.parts[0].text;
+      const botResponse = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+
+      if (!botResponse) {
+        throw new Error('Gemini returned an empty response. Please try again.');
+      }
       
       // Parse the JSON response
       try {

@@ -16,7 +16,7 @@ import { format } from 'date-fns';
 
 export default function OrderHistory() {
   const { currentUser } = useAuth();
-  const { addToCart } = useCart();
+  const { addItem } = useCart();
   const navigate = useNavigate();
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
@@ -56,13 +56,13 @@ export default function OrderHistory() {
     try {
       // Add all items from the order to cart
       order.products.forEach((item) => {
-        addToCart({
+        addItem({
           id: item.id,
           name: item.name,
           price: item.price,
           code: item.id,
+          quantity: item.quantity,
           imageUrl: '',
-          description: '',
         });
       });
 

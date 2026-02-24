@@ -4,9 +4,7 @@ import {
   where, 
   getDocs, 
   addDoc, 
-  Timestamp,
-  Query,
-  QueryConstraint
+  Timestamp
 } from 'firebase/firestore';
 import { db } from './config';
 
@@ -80,10 +78,54 @@ export const recordSale = async (saleData: SalesRecord): Promise<string> => {
 
 // Get sales for a specific date range
 export const getSalesByDateRange = async (startDate: Date, endDate: Date): Promise<SalesRecord[]> => {
-  try {
-    const startTimestamp = Timestamp.fromDate(startDate);
-    const endTimestamp = Timestamp.fromDate(endDate);
+  const startTimestamp = Timestamp.fromDate(startDate);
+  const endTimestamp = Timestamp.fromDate(endDate);
 
+  const getFromOrders = async (): Promise<SalesRecord[]> => {
+    type OrderProductRaw = {
+      id?: string;
+      code?: string;
+      name?: string;
+      price?: number;
+      quantity?: number;
+    };
+
+    type OrderDocRaw = {
+      userId?: string;
+      products?: OrderProductRaw[];
+      total?: number;
+      paymentMethod?: string;
+      createdAt?: Timestamp;
+    };
+
+    const q = query(
+      collection(db, 'orders'),
+      where('createdAt', '>=', startTimestamp),
+      where('createdAt', '<=', endTimestamp)
+    );
+
+    const querySnapshot = await getDocs(q);
+    return querySnapshot.docs.map((docSnap) => {
+      const data = docSnap.data() as OrderDocRaw;
+      const orderProducts = Array.isArray(data.products) ? data.products : [];
+
+      return {
+        id: docSnap.id,
+        userId: String(data.userId || 'unknown'),
+        items: orderProducts.map((item: OrderProductRaw, index: number) => ({
+          id: String(item?.id || item?.code || `${docSnap.id}-${index}`),
+          name: String(item?.name || 'Unknown Product'),
+          price: Number(item?.price || 0),
+          quantity: Number(item?.quantity || 0),
+        })),
+        totalAmount: Number(data.total || 0),
+        paymentMethod: String(data.paymentMethod || 'unknown'),
+        timestamp: data.createdAt || Timestamp.now(),
+      } as SalesRecord;
+    });
+  };
+
+  try {
     const q = query(
       collection(db, 'sales'),
       where('timestamp', '>=', startTimestamp),
@@ -91,13 +133,19 @@ export const getSalesByDateRange = async (startDate: Date, endDate: Date): Promi
     );
 
     const querySnapshot = await getDocs(q);
-    return querySnapshot.docs.map(doc => ({
+    const salesRecords = querySnapshot.docs.map(doc => ({
       id: doc.id,
       ...doc.data()
     } as SalesRecord));
+
+    if (salesRecords.length > 0) {
+      return salesRecords;
+    }
+
+    return await getFromOrders();
   } catch (error) {
-    console.error('Error fetching sales:', error);
-    throw error;
+    console.warn('Falling back to orders collection for sales analytics:', error);
+    return await getFromOrders();
   }
 };
 

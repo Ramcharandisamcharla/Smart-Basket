@@ -29,9 +29,10 @@ const DesktopNav = ({ navLinks, totalItems }: DesktopNavProps) => {
   };
 
   return (
-    <>
-      {/* Desktop Navigation Links */}
-      <div className="hidden md:flex items-center space-x-8">
+    <div className="hidden md:grid md:flex-1 md:grid-cols-[1fr_auto_1fr] md:items-center md:ml-8">
+      <div />
+
+      <div className="flex items-center space-x-8 justify-self-center">
         {navLinks.map((link) => (
           <Link
             key={link.path}
@@ -50,13 +51,17 @@ const DesktopNav = ({ navLinks, totalItems }: DesktopNavProps) => {
           </Link>
         ))}
       </div>
-      
-      {/* User Menu */}
-      <div className="hidden md:flex items-center space-x-4">
+
+      <div className="flex items-center space-x-4 justify-self-end">
         {!isLoading && (
           currentUser ? (
-            <div className="flex items-center space-x-4">
-              <span className="text-sm text-muted-foreground">{currentUser.email}</span>
+            <div className="flex items-center space-x-4 ml-6">
+              <span
+                className="text-sm text-muted-foreground max-w-[160px] truncate"
+                title={currentUser.email ?? undefined}
+              >
+                {currentUser.email}
+              </span>
               <Button asChild variant="ghost" size="sm">
                 <Link to="/orders" className="flex items-center space-x-1">
                   <Package size={18} />
@@ -97,7 +102,7 @@ const DesktopNav = ({ navLinks, totalItems }: DesktopNavProps) => {
           )
         )}
       </div>
-    </>
+    </div>
   );
 };
 

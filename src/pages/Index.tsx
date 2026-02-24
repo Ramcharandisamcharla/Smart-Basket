@@ -6,9 +6,18 @@ import { ScanBarcode, ShoppingCart, User } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import Navbar from '@/components/layout/Navbar';
 import Footer from '@/components/layout/Footer';
+import { useAuth } from '@/context/AuthContext';
 
 const Index = () => {
   const [showScrollDown, setShowScrollDown] = useState(true);
+  const [activePhraseIndex, setActivePhraseIndex] = useState(0);
+  const { currentUser } = useAuth();
+  const interactivePhrases = [
+    'Scan faster, shop smarter.',
+    'Build your cart in seconds.',
+    'Skip long checkout lines.',
+  ];
+  const userLabel = currentUser?.email?.split('@')[0] || 'Shopper';
   
   useEffect(() => {
     const handleScroll = () => {
@@ -22,6 +31,14 @@ const Index = () => {
     window.addEventListener('scroll', handleScroll);
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
+
+  useEffect(() => {
+    const intervalId = window.setInterval(() => {
+      setActivePhraseIndex((prev) => (prev + 1) % interactivePhrases.length);
+    }, 3000);
+
+    return () => window.clearInterval(intervalId);
+  }, [interactivePhrases.length]);
   
   const staggerContainer = {
     hidden: { opacity: 0 },
@@ -78,6 +95,28 @@ const Index = () => {
               Simplify your shopping experience with our innovative scanning technology. 
               No more waiting in long checkout lines.
             </motion.p>
+
+            <motion.div variants={fadeInUp} className="mb-8">
+              <p className="text-primary font-medium text-base md:text-lg mb-3">
+                {currentUser ? `Welcome back, ${userLabel}. ${interactivePhrases[activePhraseIndex]}` : interactivePhrases[activePhraseIndex]}
+              </p>
+              <div className="flex flex-wrap justify-center gap-2">
+                {interactivePhrases.map((phrase, index) => (
+                  <button
+                    key={phrase}
+                    type="button"
+                    onClick={() => setActivePhraseIndex(index)}
+                    className={`px-3 py-1 rounded-full text-sm border transition-colors ${
+                      activePhraseIndex === index
+                        ? 'bg-primary/10 text-primary border-primary/30'
+                        : 'bg-background/80 text-muted-foreground border-border hover:text-foreground'
+                    }`}
+                  >
+                    {phrase}
+                  </button>
+                ))}
+              </div>
+            </motion.div>
             
             <motion.div variants={fadeInUp} className="flex flex-col sm:flex-row space-y-3 sm:space-y-0 sm:space-x-4 justify-center">
               <Button asChild size="lg" className="h-12 px-8">
@@ -86,12 +125,14 @@ const Index = () => {
                   Start Scanning
                 </Link>
               </Button>
-              <Button asChild variant="outline" size="lg" className="h-12 px-8">
-                <Link to="/signup">
-                  <User className="mr-2" />
-                  Create Account
-                </Link>
-              </Button>
+              {!currentUser && (
+                <Button asChild variant="outline" size="lg" className="h-12 px-8">
+                  <Link to="/signup">
+                    <User className="mr-2" />
+                    Create Account
+                  </Link>
+                </Button>
+              )}
             </motion.div>
           </motion.div>
         </div>
@@ -185,9 +226,11 @@ const Index = () => {
             <p className="text-muted-foreground text-lg mb-8">
               Join thousands of satisfied shoppers who have made Smart Basket an essential part of their shopping routine.
             </p>
-            <Button asChild size="lg" className="h-12 px-8">
-              <Link to="/signup">Get Started Today</Link>
-            </Button>
+            {!currentUser && (
+              <Button asChild size="lg" className="h-12 px-8">
+                <Link to="/signup">Get Started Today</Link>
+              </Button>
+            )}
           </div>
         </div>
         

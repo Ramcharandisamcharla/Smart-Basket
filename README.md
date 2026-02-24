@@ -48,18 +48,37 @@ npm install
 ```
 
 
-3. **Environment Variables**:
-Create a `.env` file in the root directory and add your credentials:
+3. **Environment Variables (Frontend)**:
+Create a `.env` file in the root directory and add your frontend credentials:
 ```env
 VITE_FIREBASE_CONFIG={"apiKey":"...","authDomain":"...", ...}
 VITE_GEMINI_API_KEY=your_gemini_api_key
+VITE_RAZORPAY_KEY_ID=rzp_test_xxxxx
+VITE_PAYMENT_CREATE_ORDER_URL=http://localhost:5000/api/payment/create-order
+VITE_PAYMENT_VERIFY_URL=http://localhost:5000/api/payment/verify
+
+```
+
+4. **Environment Variables (Backend payment server)**:
+Create a `.env.server` file in the root directory:
+```env
+RAZORPAY_KEY_ID=rzp_test_xxxxx
+RAZORPAY_KEY_SECRET=your_razorpay_secret
+PAYMENT_PORT=5000
+CLIENT_ORIGIN=http://localhost:8080,http://localhost:8081,http://localhost:8082
 
 ```
 
 
-4. **Run the development server**:
+5. **Run the development server**:
 ```bash
 npm run dev
+
+```
+
+6. **Run payment backend (new terminal)**:
+```bash
+npm run dev:payment
 
 ```
 

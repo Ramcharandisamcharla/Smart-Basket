@@ -25,3 +25,4 @@ dist-ssr
 
 commit.sh
 .env
+.env.server

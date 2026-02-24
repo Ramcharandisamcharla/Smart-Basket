@@ -4,6 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { z } from 'zod';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
+import { collection, getDocs } from 'firebase/firestore';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -20,6 +21,7 @@ import { Package, ShoppingCart, PlusCircle, Trash2, AlertTriangle, QrCode, Layou
 import ReactQRCode from 'react-qr-code';
 import * as QRCodeLib from 'qrcode';
 import SalesDashboard from '@/components/ui/SalesDashboard';
+import { db } from '@/services/firebase/config';
 
 const productFormSchema = z.object({
   name: z.string().min(3, 'Product name is required and must be at least 3 characters'),
@@ -32,6 +34,17 @@ const productFormSchema = z.object({
 });
 
 type ProductFormValues = z.infer<typeof productFormSchema>;
+
+type UserDocData = {
+  email?: string;
+  name?: string;
+  displayName?: string;
+};
+
+type CustomerOption = {
+  userId: string;
+  label: string;
+};
 
 const Admin = () => {
   const { currentUser, isLoading } = useAuth();
@@ -46,6 +59,8 @@ const Admin = () => {
   const [selectedProductForQR, setSelectedProductForQR] = useState<any>(null);
   const [qrCodeDataURL, setQrCodeDataURL] = useState<string>('');
   const [viewMode, setViewMode] = useState<'card' | 'list'>('card');
+  const [customerMap, setCustomerMap] = useState<Record<string, string>>({});
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string>('all');
   
   const productForm = useForm<ProductFormValues>({
     resolver: zodResolver(productFormSchema),
@@ -99,6 +114,17 @@ const Admin = () => {
       try {
         const ordersData = await getAllOrders();
         setOrders(ordersData);
+
+        const usersSnapshot = await getDocs(collection(db, 'users'));
+        const nextCustomerMap: Record<string, string> = {};
+
+        usersSnapshot.forEach((userDoc) => {
+          const userData = userDoc.data() as UserDocData;
+          const label = (userData.displayName || userData.name || userData.email || userDoc.id).trim();
+          nextCustomerMap[userDoc.id] = label;
+        });
+
+        setCustomerMap(nextCustomerMap);
       } catch (error) {
         console.error('Error fetching orders:', error);
         toast({
@@ -240,6 +266,25 @@ const Admin = () => {
       });
     }
   };
+
+  const getCustomerLabel = (userId: string): string => {
+    if (customerMap[userId]) return customerMap[userId];
+    if (userId.includes('@')) return userId;
+    return `Customer ${userId.slice(0, 8)}`;
+  };
+
+  const customerOptions: CustomerOption[] = Array.from(new Set(orders.map((order) => String(order.userId || ''))))
+    .filter(Boolean)
+    .map((userId) => ({
+      userId,
+      label: getCustomerLabel(userId),
+    }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+
+  const filteredOrders =
+    selectedCustomerId === 'all'
+      ? orders
+      : orders.filter((order) => String(order.userId || '') === selectedCustomerId);
   
   // Show loading state while checking authentication
   if (isLoading) {
@@ -426,6 +471,21 @@ const Admin = () => {
             <TabsContent value="orders" className="space-y-6">
               <div className="flex justify-between items-center">
                 <h2 className="text-xl font-semibold">Orders List</h2>
+                <div className="flex items-center gap-2">
+                  <span className="text-sm text-muted-foreground">Customer:</span>
+                  <select
+                    value={selectedCustomerId}
+                    onChange={(event) => setSelectedCustomerId(event.target.value)}
+                    className="h-9 rounded-md border border-border bg-background px-3 text-sm"
+                  >
+                    <option value="all">All Customers</option>
+                    {customerOptions.map((customer) => (
+                      <option key={customer.userId} value={customer.userId}>
+                        {customer.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
               
               {isLoadingOrders ? (
@@ -433,9 +493,9 @@ const Admin = () => {
                   <div className="animate-spin-slow w-12 h-12 border-4 border-primary border-t-transparent rounded-full mx-auto"></div>
                   <p className="mt-4 text-muted-foreground">Loading orders...</p>
                 </div>
-              ) : orders.length > 0 ? (
+              ) : filteredOrders.length > 0 ? (
                 <div className="grid grid-cols-1 gap-6">
-                  {orders.map((order) => {
+                  {filteredOrders.map((order) => {
                     const orderDate = order.createdAt ? new Date(order.createdAt.seconds * 1000) : new Date();
                     return (
                       <motion.div
@@ -464,7 +524,8 @@ const Admin = () => {
                             <h4 className="text-sm font-medium text-muted-foreground mb-2">
                               Customer
                             </h4>
-                            <p className="font-medium">{order.userId}</p>
+                            <p className="font-medium">{getCustomerLabel(String(order.userId || ''))}</p>
+                            <p className="text-xs text-muted-foreground mt-1">ID: {String(order.userId || '-')}</p>
                           </div>
                           
                           <h4 className="text-sm font-medium text-muted-foreground mb-2">
@@ -503,7 +564,9 @@ const Admin = () => {
                   </div>
                   <h3 className="text-lg font-medium mb-2">No orders found</h3>
                   <p className="text-muted-foreground">
-                    Orders will appear here once customers make purchases.
+                    {selectedCustomerId === 'all'
+                      ? 'Orders will appear here once customers make purchases.'
+                      : 'No orders found for the selected customer.'}
                   </p>
                 </div>
               )}
